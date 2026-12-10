@@ -1,197 +1,127 @@
 using UnityEngine;
-using UnityEngine.InputSystem;
-using UnityEngine.Rendering;
 
 [RequireComponent(typeof(CharacterController))]
+[RequireComponent(typeof(Animator))]
 public class PlayerController : MonoBehaviour
 {
-    [Header("Р СѓС…")]
-    public float walkSpeed = 5f;
-    public float sprintSpeed = 9.5f;
-    public float jumpHeight = 1.4f;
-    public float gravity = -22f;
-    public float airControl = 0.65f;
+    [Header("Налаштування руху")]
+    public float walkSpeed = 3f;
+    public float runSpeed = 6f;
+    public float jumpHeight = 1.5f;
+    public float gravity = -9.81f;
 
-    [Header("РљР°РјРµСЂР° (FPS)")]
+    [Header("Налаштування камери (Огляд мишкою)")]
     public Transform cameraTransform;
-    public Vector3 cameraLocalOffset = new Vector3(0f, 1.62f, 0.12f);
-    public float mouseSensitivity = 0.12f;
-    public float minPitch = -80f;
-    public float maxPitch = 75f;
-    public bool lockCursor = true;
+    public float mouseSensitivity = 2f;
+    private float xRotation = 0f;
 
-    [Header("РђРЅС–РјР°С†С–СЏ")]
-    public Animator animator;
-
-    CharacterController controller;
-    Vector3 velocity;
-    float pitch;
-    bool jumpQueued;
-    PlayerCombat combat;
-
-    public bool IsGrounded { get; private set; }
-    public bool IsSprinting { get; private set; }
-    public bool IsMoving { get; private set; }
+    private CharacterController controller;
+    private Animator animator;
+    private Vector3 velocity;
+    private bool isGrounded;
+    private bool isDead = false;
 
     void Start()
     {
         controller = GetComponent<CharacterController>();
-        combat = GetComponent<PlayerCombat>();
+        animator = GetComponent<Animator>();
 
-        if (animator == null)
-            animator = GetComponentInChildren<Animator>();
+        // Приховуємо та блокуємо курсор у центрі екрана
+        Cursor.lockState = CursorLockMode.Locked;
+        Cursor.visible = false;
 
-        if (animator != null)
-            animator.applyRootMotion = false;
-
-        SetupFirstPersonCamera();
-        HideSelfFromCamera();
-
-        gameObject.tag = "Player";
-        SetLayerRecursively(transform, LayerMask.NameToLayer("Player"));
-
-        if (lockCursor)
-            SetCursorLocked(true);
-    }
-
-    void SetupFirstPersonCamera()
-    {
-        if (cameraTransform == null && Camera.main != null)
-            cameraTransform = Camera.main.transform;
-
+        // Автоматичний пошук камери всередині персонажа, якщо не вказана вручну
         if (cameraTransform == null)
-            return;
-
-        var camCollider = cameraTransform.GetComponent<Collider>();
-        if (camCollider != null)
-            camCollider.enabled = false;
-
-        cameraTransform.SetParent(transform, false);
-        cameraTransform.localPosition = cameraLocalOffset;
-        cameraTransform.localRotation = Quaternion.identity;
-        pitch = 0f;
-    }
-
-    void HideSelfFromCamera()
-    {
-        foreach (var renderer in GetComponentsInChildren<Renderer>(true))
-            renderer.shadowCastingMode = ShadowCastingMode.ShadowsOnly;
+        {
+            Camera cam = GetComponentInChildren<Camera>();
+            if (cam != null) cameraTransform = cam.transform;
+        }
     }
 
     void Update()
     {
-        HandleCursor();
-        Look();
-        Move();
-        UpdateAnimator();
+        if (isDead) return;
+
+        HandleCameraLook();
+        HandleMovementAndJump();
+        HandleActions();
     }
 
-    void HandleCursor()
+    private void HandleCameraLook()
     {
-        if (Keyboard.current == null)
-            return;
+        if (cameraTransform == null) return;
 
-        if (Keyboard.current.escapeKey.wasPressedThisFrame)
-            SetCursorLocked(false);
+        float mouseX = Input.GetAxis("Mouse X") * mouseSensitivity;
+        float mouseY = Input.GetAxis("Mouse Y") * mouseSensitivity;
 
-        if (Mouse.current != null && Mouse.current.leftButton.wasPressedThisFrame && Cursor.lockState != CursorLockMode.Locked)
-            SetCursorLocked(true);
+        // Обертання камери вгору-вниз
+        xRotation -= mouseY;
+        xRotation = Mathf.Clamp(xRotation, -75f, 75f);
+        cameraTransform.localRotation = Quaternion.Euler(xRotation, 0f, 0f);
+
+        // Обертання самого персонажа вліво-вправо
+        transform.Rotate(Vector3.up * mouseX);
     }
 
-    void SetCursorLocked(bool locked)
+    private void HandleMovementAndJump()
     {
-        Cursor.lockState = locked ? CursorLockMode.Locked : CursorLockMode.None;
-        Cursor.visible = !locked;
-    }
+        // Перевірка, чи персонаж на землі
+        isGrounded = controller.isGrounded;
+        animator.SetBool("IsGrounded", isGrounded);
 
-    void Look()
-    {
-        if (Mouse.current == null || Cursor.lockState != CursorLockMode.Locked)
-            return;
-
-        Vector2 delta = Mouse.current.delta.ReadValue();
-        transform.Rotate(0f, delta.x * mouseSensitivity, 0f);
-
-        if (cameraTransform == null)
-            return;
-
-        pitch = Mathf.Clamp(pitch - delta.y * mouseSensitivity, minPitch, maxPitch);
-        cameraTransform.localRotation = Quaternion.Euler(pitch, 0f, 0f);
-    }
-
-    void Move()
-    {
-        float horizontal = 0f;
-        float vertical = 0f;
-        bool sprintHeld = false;
-        bool jumpPressed = false;
-
-        if (Keyboard.current != null)
+        if (isGrounded && velocity.y < 0)
         {
-            if (Keyboard.current.aKey.isPressed || Keyboard.current.leftArrowKey.isPressed) horizontal -= 1f;
-            if (Keyboard.current.dKey.isPressed || Keyboard.current.rightArrowKey.isPressed) horizontal += 1f;
-            if (Keyboard.current.sKey.isPressed || Keyboard.current.downArrowKey.isPressed) vertical -= 1f;
-            if (Keyboard.current.wKey.isPressed || Keyboard.current.upArrowKey.isPressed) vertical += 1f;
-            sprintHeld = Keyboard.current.leftShiftKey.isPressed || Keyboard.current.rightShiftKey.isPressed;
-            jumpPressed = Keyboard.current.spaceKey.wasPressedThisFrame;
+            velocity.y = -2f;
         }
 
-        Vector3 input = new Vector3(horizontal, 0f, vertical);
-        float inputMagnitude = Mathf.Clamp01(input.magnitude);
-        IsMoving = inputMagnitude > 0.05f;
+        // Отримання вводу з клавіатури (WASD / Стрілки)
+        float x = Input.GetAxis("Horizontal");
+        float z = Input.GetAxis("Vertical");
 
-        IsGrounded = controller.isGrounded;
-        if (IsGrounded && velocity.y < 0f)
-            velocity.y = -2f;
+        Vector3 move = transform.right * x + transform.forward * z;
+        bool isMoving = move.magnitude > 0.1f;
+        bool isRunning = Input.GetKey(KeyCode.LeftShift) && isMoving;
 
-        bool movingForward = vertical > 0.1f;
-        IsSprinting = sprintHeld && IsMoving && movingForward && IsGrounded && (combat == null || !combat.IsReloading);
+        // Вибір швидкості та передача параметра Speed в Animator
+        float currentSpeed = isRunning ? runSpeed : (isMoving ? walkSpeed : 0f);
+        controller.Move(move.normalized * currentSpeed * Time.deltaTime);
 
-        if (jumpPressed && IsGrounded && IsSprinting)
-            jumpQueued = true;
+        // Плавна зміна параметра Speed для переходів idle -> walk -> run
+        animator.SetFloat("Speed", currentSpeed, 0.1f, Time.deltaTime);
 
-        float speed = IsSprinting ? sprintSpeed : walkSpeed;
-        Vector3 wish = transform.TransformDirection(input.normalized);
-        if (!IsGrounded)
-            speed *= airControl;
-
-        controller.Move(wish * speed * Time.deltaTime);
-
-        if (jumpQueued)
+        // Стрибок (Пробіл)
+        if (Input.GetButtonDown("Jump") && isGrounded)
         {
             velocity.y = Mathf.Sqrt(jumpHeight * -2f * gravity);
-            if (animator != null)
-                animator.SetTrigger("Jump");
-            jumpQueued = false;
+            animator.SetTrigger("Jump");
         }
 
+        // Застосування гравітації
         velocity.y += gravity * Time.deltaTime;
         controller.Move(velocity * Time.deltaTime);
     }
 
-    void UpdateAnimator()
+    private void HandleActions()
     {
-        if (animator == null)
-            return;
+        // Стрільба (Ліва кнопка миші)
+        bool isFiring = Input.GetMouseButton(0);
+        animator.SetBool("IsFiring", isFiring);
 
-        float speedParam = 0f;
-        if (IsMoving)
-            speedParam = IsSprinting ? 1f : 0.5f;
-
-        animator.SetFloat("Speed", speedParam);
-        animator.SetFloat("run", speedParam);
-        animator.SetBool("Sprint", IsSprinting);
-        animator.SetBool("idle", !IsMoving);
-        animator.SetBool("Grounded", IsGrounded);
+        // Тестова смерть на клавішу K (можна викликати метод Die() при отриманні шкоди)
+        if (Input.GetKeyDown(KeyCode.K))
+        {
+            Die();
+        }
     }
 
-    static void SetLayerRecursively(Transform root, int layer)
+    public void Die()
     {
-        if (layer < 0)
-            return;
+        if (isDead) return;
+        isDead = true;
+        animator.SetTrigger("Death");
 
-        root.gameObject.layer = layer;
-        for (int i = 0; i < root.childCount; i++)
-            SetLayerRecursively(root.GetChild(i), layer);
+        // Розблокувати курсор після смерті
+        Cursor.lockState = CursorLockMode.None;
+        Cursor.visible = true;
     }
 }
